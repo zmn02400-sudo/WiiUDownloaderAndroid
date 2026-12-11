@@ -54,6 +54,8 @@ class DownloadService : Service() {
         const val ACTION_START = "com.loyahdev.wiiudownloader.action.START"
         const val ACTION_CANCEL = "com.loyahdev.wiiudownloader.action.CANCEL"
         const val ACTION_PROGRESS = "com.loyahdev.wiiudownloader.action.PROGRESS"
+        const val ACTION_PAUSE = "com.loyahdev.wiiudownloader.action.PAUSE"
+        const val ACTION_RESUME = "com.loyahdev.wiiudownloader.action.RESUME"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_WORK_DIR = "extra_work_dir"
@@ -75,6 +77,7 @@ class DownloadService : Service() {
         const val EXTRA_EXTRACTION_PROGRESS = "extra_extraction_progress"
         const val EXTRA_IS_DECRYPTING = "extra_is_decrypting"
         const val EXTRA_IS_EXTRACTING = "extra_is_extracting"
+        const val EXTRA_PAUSED = "extra_paused"
 
         private const val NOTIF_CHANNEL_ID = "download_channel"
         private const val NOTIF_ID = 1001
@@ -132,6 +135,23 @@ class DownloadService : Service() {
             ACTION_CANCEL -> {
                 cancelToken.cancel()
                 job?.cancel()
+            }
+            ACTION_PAUSE, ACTION_RESUME -> {
+                val titleId = intent?.getStringExtra(EXTRA_TITLE) ?: return START_STICKY
+                if (intent?.action == ACTION_PAUSE) cancelToken.pause() else cancelToken.resume()
+                val paused = cancelToken.is_paused()
+                sendProgress(
+                    titleId = titleId,
+                    running = true,
+                    status = if (paused) "Paused" else "Resuming...",
+                    msg = if (paused) "Download paused" else "Download resumed",
+                    cur = 0,
+                    total = 0,
+                    result = null,
+                    downloadedMB = downloadedMB,
+                    totalMB = totalMB,
+                    phase = currentPhase
+                )
             }
         }
         return START_STICKY
@@ -453,6 +473,7 @@ class DownloadService : Service() {
             putExtra(EXTRA_EXTRACTION_PROGRESS, extractionProgress)
             putExtra(EXTRA_IS_DECRYPTING, isDecrypting)
             putExtra(EXTRA_IS_EXTRACTING, isExtracting)
+            putExtra(EXTRA_PAUSED, cancelToken.is_paused())
         }
         sendBroadcast(i)
     }
