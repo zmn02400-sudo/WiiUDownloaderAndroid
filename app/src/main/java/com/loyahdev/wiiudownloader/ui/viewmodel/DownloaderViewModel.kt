@@ -43,6 +43,8 @@ import android.content.Context
 import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
+import android.graphics.drawable.Icon
+import android.net.wifi.WifiManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 
@@ -91,7 +93,36 @@ class DownloadService : Service() {
     private var decryptionProgress = 0f
     private var extractionProgress = 0f
     private var downloadedMB = 0f
+    private var currentTitleId = ""
+    private var lastCur = 0
+    private var lastTotal = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var totalMB = 0f
+
+    override fun onDestroy() {
+        releaseLocks()
+        super.onDestroy()
+    }
+
+    // Android 15+ stops dataSync foreground services after about 6 hours in 24 hours.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelToken.cancel()
+        job?.cancel()
+        releaseLocks()
+        sendProgress(
+            titleId = currentTitleId,
+            running = false,
+            status = "Stopped",
+            msg = "Android stopped the download after 6 hours. Start it again.",
+            cur = 0,
+            total = 0,
+            result = null,
+            phase = DownloadPhase.ERROR
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -106,8 +137,10 @@ class DownloadService : Service() {
                 if (job != null) return START_STICKY
                 cancelToken.reset()
                 resetProgress()
+                acquireLocks()
 
                 val titleId = intent.getStringExtra(EXTRA_TITLE) ?: return START_NOT_STICKY
+                currentTitleId = titleId
                 val workDirPath = intent.getStringExtra(EXTRA_WORK_DIR) ?: return START_NOT_STICKY
                 val outputTree = intent.getStringExtra(EXTRA_OUTPUT_TREE) ?: return START_NOT_STICKY
                 val deleteAfterCopy = intent.getBooleanExtra(EXTRA_DELETE_AFTER_COPY, true)
@@ -140,6 +173,10 @@ class DownloadService : Service() {
                 val titleId = intent?.getStringExtra(EXTRA_TITLE) ?: return START_STICKY
                 if (intent?.action == ACTION_PAUSE) cancelToken.pause() else cancelToken.resume()
                 val paused = cancelToken.is_paused()
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(
+                    NOTIF_ID,
+                    buildNotif(if (paused) "Paused" else "Resuming...", lastCur, lastTotal, currentPhase)
+                )
                 sendProgress(
                     titleId = titleId,
                     running = true,
@@ -155,6 +192,30 @@ class DownloadService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun acquireLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WiiUDownloader:download").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
+        if (wifiLock == null) {
+            val wm = getSystemService(WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "WiiUDownloader:wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
+        try { wifiLock?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
+        wakeLock = null
+        wifiLock = null
     }
 
     private fun resetProgress() {
@@ -192,6 +253,8 @@ class DownloadService : Service() {
                         else -> msg
                     }
 
+                    lastCur = cur
+                    lastTotal = total
                     val notification = buildNotif(notificationMsg, cur, total, currentPhase)
                     val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(NOTIF_ID, notification)
@@ -428,6 +491,7 @@ class DownloadService : Service() {
                 phase = currentPhase
             )
         } finally {
+            releaseLocks()
             job = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -494,6 +558,24 @@ class DownloadService : Service() {
         }
     }
 
+    private fun serviceAction(iconRes: Int, label: String, action: String, requestCode: Int): Notification.Action {
+        val intent = Intent(this, DownloadService::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_TITLE, currentTitleId)
+        }
+        val pi = PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Action.Builder(
+            Icon.createWithResource(this, iconRes),
+            label,
+            pi
+        ).build()
+    }
+
     private fun buildNotif(text: String, cur: Int, total: Int, phase: DownloadPhase = DownloadPhase.IDLE): Notification {
         val progress = if (total > 0) ((cur.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100) else 0
 
@@ -507,7 +589,7 @@ class DownloadService : Service() {
         }
 
         val title = when (phase) {
-            DownloadPhase.DOWNLOADING_CONTENT -> "$phaseIcon Downloading"
+            DownloadPhase.DOWNLOADING_CONTENT -> if (cancelToken.is_paused()) "⏸ Paused" else "$phaseIcon Downloading"
             DownloadPhase.DECRYPTING -> "$phaseIcon Decrypting"
             DownloadPhase.EXTRACTING -> "$phaseIcon Extracting"
             DownloadPhase.COMPLETE -> "$phaseIcon Complete"
@@ -520,6 +602,21 @@ class DownloadService : Service() {
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
+        }
+
+        if (phase == DownloadPhase.DOWNLOADING_CONTENT) {
+            val paused = cancelToken.is_paused()
+            builder.addAction(
+                serviceAction(
+                    if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+                    if (paused) "Resume" else "Pause",
+                    if (paused) ACTION_RESUME else ACTION_PAUSE,
+                    1
+                )
+            )
+            builder.addAction(
+                serviceAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", ACTION_CANCEL, 3)
+            )
         }
 
         return builder
