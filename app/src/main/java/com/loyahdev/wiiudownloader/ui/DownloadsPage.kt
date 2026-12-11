@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,7 +56,8 @@ data class DownloadUiState(
     val isDecrypting: Boolean = false,
     val isExtracting: Boolean = false,
     val decryptionProgress: Float = 0f,
-    val extractionProgress: Float = 0f
+    val extractionProgress: Float = 0f,
+    val isPaused: Boolean = false
 )
 
 
@@ -101,10 +104,15 @@ class ProgressBridge(
 
 class CancelToken {
     @Volatile private var cancelled: Boolean = false
+    @Volatile private var paused: Boolean = false
 
     fun cancel() { cancelled = true }
-    fun reset() { cancelled = false }
+    fun reset() { cancelled = false; paused = false }
     fun is_cancelled(): Boolean = cancelled
+    // Python checks these names directly: keep them exactly as written
+    fun pause() { paused = true }
+    fun resume() { paused = false }
+    fun is_paused(): Boolean = paused
 }
 
 // Helper functions
@@ -216,6 +224,8 @@ object DownloadServiceConstants {
     const val ACTION_START = "com.loyahdev.wiiudownloader.action.START"
     const val ACTION_CANCEL = "com.loyahdev.wiiudownloader.action.CANCEL"
     const val ACTION_PROGRESS = "com.loyahdev.wiiudownloader.action.PROGRESS"
+    const val ACTION_PAUSE = "com.loyahdev.wiiudownloader.action.PAUSE"
+    const val ACTION_RESUME = "com.loyahdev.wiiudownloader.action.RESUME"
 
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_WORK_DIR = "extra_work_dir"
@@ -235,6 +245,7 @@ object DownloadServiceConstants {
     const val EXTRA_EXTRACTION_PROGRESS = "extra_extraction_progress"
     const val EXTRA_IS_DECRYPTING = "extra_is_decrypting"
     const val EXTRA_IS_EXTRACTING = "extra_is_extracting"
+    const val EXTRA_PAUSED = "extra_paused"
 }
 
 /**
@@ -284,6 +295,7 @@ fun DownloadsPage(
                 val extractionProgress = intent.getFloatExtra(DownloadServiceConstants.EXTRA_EXTRACTION_PROGRESS, 0f)
                 val isDecrypting = intent.getBooleanExtra(DownloadServiceConstants.EXTRA_IS_DECRYPTING, false)
                 val isExtracting = intent.getBooleanExtra(DownloadServiceConstants.EXTRA_IS_EXTRACTING, false)
+                val isPaused = intent.getBooleanExtra(DownloadServiceConstants.EXTRA_PAUSED, false)
 
                 val phase = try {
                     DownloadPhase.valueOf(phaseStr ?: "IDLE")
@@ -304,7 +316,7 @@ fun DownloadsPage(
                 viewModel.downloadStates[titleId] = DownloadUiState(
                     isRunning = isRunning,
                     progress = progress,
-                    status = msg ?: status,
+                    status = if (isPaused) "Paused" else (msg ?: status),
                     currentFile = currentFile,
                     totalFiles = totalFiles,
                     downloadedMB = downloadedMB,
@@ -316,7 +328,8 @@ fun DownloadsPage(
                     isDecrypting = isDecrypting,
                     isExtracting = isExtracting,
                     decryptionProgress = decryptionProgress / 100f,
-                    extractionProgress = extractionProgress / 100f
+                    extractionProgress = extractionProgress / 100f,
+                    isPaused = isPaused
                 )
 
                 viewModel.activeDownloads[titleId] = isRunning
@@ -410,6 +423,22 @@ fun DownloadsPage(
 
         val intent = Intent(context, DownloadService::class.java).apply {
             action = DownloadServiceConstants.ACTION_CANCEL
+            putExtra(DownloadServiceConstants.EXTRA_TITLE, gameId)
+        }
+        context.startService(intent)
+    }
+
+    // Toggle pause/resume for an active download
+    fun togglePause(gameId: String) {
+        val state = viewModel.downloadStates[gameId] ?: return
+        val pausing = !state.isPaused
+        viewModel.downloadStates[gameId] = state.copy(
+            isPaused = pausing,
+            status = if (pausing) "Paused" else "Resuming..."
+        )
+
+        val intent = Intent(context, DownloadService::class.java).apply {
+            action = if (pausing) DownloadServiceConstants.ACTION_PAUSE else DownloadServiceConstants.ACTION_RESUME
             putExtra(DownloadServiceConstants.EXTRA_TITLE, gameId)
         }
         context.startService(intent)
@@ -628,6 +657,14 @@ fun DownloadsPage(
                                     }
 
                                     if (isActive) {
+                                        IconButton(
+                                            onClick = { togglePause(game.titleId) }
+                                        ) {
+                                            Icon(
+                                                if (ui.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                contentDescription = if (ui.isPaused) "Resume download" else "Pause download"
+                                            )
+                                        }
                                         IconButton(
                                             onClick = {
                                                 cancelDownload(game.titleId)
