@@ -39,6 +39,7 @@ import kotlin.math.roundToInt
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.loyahdev.wiiudownloader.ui.theme.WiiUDownloaderTheme
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONArray
 import java.nio.charset.StandardCharsets
@@ -59,7 +60,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            WiiUDownloaderTheme(dynamicColor = false) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
