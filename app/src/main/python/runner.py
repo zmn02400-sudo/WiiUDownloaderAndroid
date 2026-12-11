@@ -11,6 +11,7 @@ import json
 import subprocess
 import re
 from urllib.request import urlopen, Request
+from urllib.error import HTTPError
 
 # Import the TK constant and other necessary components from FunKiiU
 TK = 0x140  # Ticket offset constant from FunKiiU
@@ -26,15 +27,11 @@ app_categories = {
 }
 
 
-def download_with_retry(url, *args, max_retries=30, retry_delay=5, **kwargs):
+def download_with_retry(url, max_retries=3, retry_delay=2, **kwargs):
     """Download with automatic retry on failure"""
     for attempt in range(max_retries):
         try:
-            outfile = kwargs.get('outfile') or (args[1] if len(args) > 1 else None)
-            if outfile is not None:
-                outfile.seek(0)
-                outfile.truncate()
-            return download(url, *args, **kwargs)
+            return download(url, **kwargs)
         except Exception as e:
             if attempt < max_retries - 1:
                 print(f"  ↻ Retry {attempt + 1}/{max_retries} in {retry_delay}s...")
@@ -97,6 +94,75 @@ def download(url, printprogress=False, outfile=None, message_prefix='', message_
         if bridge:
             bridge.update(0, f"Download error: {e}", 0, 0, 0, 0)
         raise
+
+def _is_set(token, name):
+    fn = getattr(token, name, None)
+    return bool(fn and fn())
+
+def download_resumable(url, outfile, printprogress=False, message_prefix='',
+                       message_suffix='', bridge=None, chunk_callback=None,
+                       token=None, max_retries=10, retry_delay=2):
+    """Write url into the open file `outfile`, resuming after errors or pauses."""
+    failures = 0
+    while True:
+        if _is_set(token, 'is_cancelled'):
+            return False
+        if _is_set(token, 'is_paused'):
+            time.sleep(0.5)
+            continue
+
+        offset = outfile.seek(0, 2)
+        req = Request(url)
+        if offset > 0:
+            req.add_header('Range', f'bytes={offset}-')
+
+        progressed = False
+        try:
+            with urlopen(req, timeout=30) as resp:
+                if offset > 0 and getattr(resp, 'status', 200) != 206:
+                    outfile.seek(0)
+                    outfile.truncate()
+                    offset = 0
+                total = offset + int(resp.headers['content-length'])
+                done = offset
+                while done < total:
+                    if _is_set(token, 'is_cancelled') or _is_set(token, 'is_paused'):
+                        break
+                    data = resp.read(min(64 * 1024, total - done))
+                    if not data:
+                        raise IOError('connection closed early')
+                    outfile.write(data)
+                    done += len(data)
+                    progressed = True
+                    if chunk_callback:
+                        chunk_callback(done, total)
+                    if printprogress:
+                        print(f'\r{message_prefix} {done * 100 / total:5.1f}% {done}/{total} {message_suffix}', end='')
+
+            if _is_set(token, 'is_cancelled'):
+                return False
+            if done >= total:
+                if printprogress:
+                    print()
+                return True
+            failures = 0
+
+        except Exception as e:
+            if _is_set(token, 'is_cancelled'):
+                return False
+            if isinstance(e, HTTPError) and e.code == 416:
+                return True
+            failures = 0 if progressed else failures + 1
+            print(f"\n  connection problem: {e} (attempt {failures}/{max_retries})")
+            if bridge:
+                bridge.update(0, f"Connection lost, retrying ({failures}/{max_retries})...", 0, 0, 0, 0)
+            if failures >= max_retries:
+                raise
+            wait = min(60, retry_delay * 2 ** (failures - 1))
+            for _ in range(int(wait * 2)):
+                if _is_set(token, 'is_cancelled'):
+                    return False
+                time.sleep(0.5)
 
 
 def run_decryptor(game_dir, bridge=None, token=None, delete_encrypted=False):
@@ -903,18 +969,19 @@ def main_with_progress(title_id: str, work_dir: str, provider_root_doc_uri=None,
             
             # Download with retry
             with open(file_path, 'wb') as f:
-                download_with_retry(
+                ok = download_resumable(
                     base + '/' + content_id,
-                    printprogress=True,
                     outfile=f,
+                    printprogress=True,
                     message_prefix='  Progress:',
                     message_suffix='bytes',
                     bridge=bridge,
                     chunk_callback=callback,
                     token=token,
-                    max_retries=30,
-                    retry_delay=5
+                    max_retries=10,
                 )
+            if not ok:
+                break  # أُلغي التحميل، أوقف الحلقة
             
             downloaded_size += content_size
             downloaded_size_mb = downloaded_size / (1024 * 1024)
@@ -943,15 +1010,15 @@ def main_with_progress(title_id: str, work_dir: str, provider_root_doc_uri=None,
             try:
                 print(f"  Downloading hash file...")
                 with open(h3_path, 'wb') as f:
-                    download_with_retry(
+                    download_resumable(
                         base + '/' + content_id + '.h3',
-                        printprogress=True,
                         outfile=f,
+                        printprogress=True,
                         message_prefix='  Hash:',
                         message_suffix='bytes',
                         bridge=bridge,
                         token=token,
-                        max_retries=10
+                        max_retries=10,
                     )
             except Exception as e:
                 print(f"  ⚠ Hash file failed: {e}")
