@@ -26,11 +26,15 @@ app_categories = {
 }
 
 
-def download_with_retry(url, max_retries=3, retry_delay=2, **kwargs):
+def download_with_retry(url, *args, max_retries=30, retry_delay=5, **kwargs):
     """Download with automatic retry on failure"""
     for attempt in range(max_retries):
         try:
-            return download(url, **kwargs)
+            outfile = kwargs.get('outfile') or (args[1] if len(args) > 1 else None)
+            if outfile is not None:
+                outfile.seek(0)
+                outfile.truncate()
+            return download(url, *args, **kwargs)
         except Exception as e:
             if attempt < max_retries - 1:
                 print(f"  ↻ Retry {attempt + 1}/{max_retries} in {retry_delay}s...")
@@ -908,8 +912,8 @@ def main_with_progress(title_id: str, work_dir: str, provider_root_doc_uri=None,
                     bridge=bridge,
                     chunk_callback=callback,
                     token=token,
-                    max_retries=3,
-                    retry_delay=1
+                    max_retries=30,
+                    retry_delay=5
                 )
             
             downloaded_size += content_size
@@ -947,7 +951,7 @@ def main_with_progress(title_id: str, work_dir: str, provider_root_doc_uri=None,
                         message_suffix='bytes',
                         bridge=bridge,
                         token=token,
-                        max_retries=2
+                        max_retries=10
                     )
             except Exception as e:
                 print(f"  ⚠ Hash file failed: {e}")
