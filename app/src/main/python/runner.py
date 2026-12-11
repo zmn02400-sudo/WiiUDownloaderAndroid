@@ -44,7 +44,7 @@ def download_with_retry(url, max_retries=3, retry_delay=2, **kwargs):
 def download(url, printprogress=False, outfile=None, message_prefix='', message_suffix='', bridge=None, chunk_callback=None, token=None):
     """Download a single file with progress tracking"""
     try:
-        cn = urlopen(url)
+        cn = urlopen(url,timeout=30)
         totalsize = int(cn.headers['content-length'])
         totalread = 0
         
