@@ -13,6 +13,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +51,8 @@ import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 import android.util.Log
 import com.loyahdev.wiiudownloader.ui.SetupScreen
+
+private const val LOADING_TITLES = "__loading__"
 
 enum class AppPage {
     BROWSE,
@@ -93,7 +99,7 @@ fun WiiUDownloaderLayout() {
     // Load + parse titles.json from assets. Supports either:
     // 1) A proper JSON array: [ { ... }, { ... } ]
     // 2) A file containing multiple objects separated by commas/newlines (no surrounding [ ]).
-    val titlesState by produceState<Pair<List<TitleRow>, String?>>(initialValue = Pair(emptyList(), null)) {
+    val titlesState by produceState<Pair<List<TitleRow>, String?>>(initialValue = Pair(emptyList(), LOADING_TITLES)) {
         val result = withContext(Dispatchers.IO) { runCatching {
             val raw = context.assets.open("titles.json").use { input ->
                 val bytes = input.readBytes()
@@ -195,8 +201,29 @@ fun WiiUDownloaderLayout() {
 
     Scaffold(
         bottomBar = {
-            // Hide region filters during Setup (and until setup is completed)
+            // Bottom tabs above the region filters (hidden during Setup)
             if (setupComplete && page != AppPage.SETUP) {
+                Column {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = page == AppPage.BROWSE,
+                            onClick = { page = AppPage.BROWSE },
+                            icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            label = { Text("Browse", maxLines = 1) }
+                        )
+                        NavigationBarItem(
+                            selected = page == AppPage.QUEUE,
+                            onClick = { page = AppPage.QUEUE },
+                            icon = { Icon(Icons.Default.List, contentDescription = null) },
+                            label = { Text("Queue", maxLines = 1) }
+                        )
+                        NavigationBarItem(
+                            selected = page == AppPage.DOWNLOADS,
+                            onClick = { page = AppPage.DOWNLOADS },
+                            icon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null) },
+                            label = { Text("Downloads", maxLines = 1) }
+                        )
+                    }
                 BottomBar(
                     decryptContents = decryptContents,
                     onDecryptContentsChange = { decryptContents = it },
@@ -209,6 +236,7 @@ fun WiiUDownloaderLayout() {
                     regionJapan = regionJapan,
                     onRegionJapanChange = { regionJapan = it },
                 )
+                }
             }
         }
     ) { padding ->
@@ -277,28 +305,7 @@ fun WiiUDownloaderLayout() {
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (setupComplete) {
-                        TextButton(
-                            onClick = { page = AppPage.BROWSE },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("Browse")
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(
-                            onClick = { page = AppPage.QUEUE },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("Queue")
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(
-                            onClick = { page = AppPage.DOWNLOADS },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("Downloads")
-                        }
-                    } else {
+                    if (!setupComplete) {
                         TextButton(
                             onClick = { page = AppPage.SETUP },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -310,7 +317,15 @@ fun WiiUDownloaderLayout() {
 
                 when (page) {
                     AppPage.BROWSE -> {
-                        if (rows.isEmpty()) {
+                        if (loadError == LOADING_TITLES) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator()
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("Loading games...")
+                                }
+                            }
+                        } else if (rows.isEmpty()) {
                             Surface(
                                 tonalElevation = 1.dp,
                                 shape = RoundedCornerShape(10.dp),
