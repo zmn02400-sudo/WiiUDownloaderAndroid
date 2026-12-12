@@ -42,6 +42,8 @@ import androidx.activity.compose.setContent
 import com.loyahdev.wiiudownloader.ui.theme.WiiUDownloaderTheme
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONArray
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 import android.util.Log
 import com.loyahdev.wiiudownloader.ui.SetupScreen
@@ -92,7 +94,7 @@ fun WiiUDownloaderLayout() {
     // 1) A proper JSON array: [ { ... }, { ... } ]
     // 2) A file containing multiple objects separated by commas/newlines (no surrounding [ ]).
     val titlesState by produceState<Pair<List<TitleRow>, String?>>(initialValue = Pair(emptyList(), null)) {
-        val result = runCatching {
+        val result = withContext(Dispatchers.IO) { runCatching {
             val raw = context.assets.open("titles.json").use { input ->
                 val bytes = input.readBytes()
                 String(bytes, StandardCharsets.UTF_8)
@@ -129,7 +131,7 @@ fun WiiUDownloaderLayout() {
                     }
                 }
             }
-        }
+        } }
 
         value = result.fold(
             onSuccess = { Pair(it, null) },
@@ -167,7 +169,7 @@ fun WiiUDownloaderLayout() {
     var showDownloadLimitDialog by remember { mutableStateOf(false) }
     var showSetupDialog by remember { mutableStateOf(false) }
 
-    val filteredRows = rows.filter { row ->
+    val filteredRows = remember(rows, tab, search, regionUsa, regionEurope, regionJapan) { rows.filter { row ->
         val regionMatch = when (row.region) {
             "USA" -> regionUsa
             "EUR" -> regionEurope
@@ -189,7 +191,7 @@ fun WiiUDownloaderLayout() {
         else row.name.contains(q, ignoreCase = true) || row.titleId.contains(q, ignoreCase = true)
 
         regionMatch && typeMatch && searchMatch
-    }
+    } }
 
     Scaffold(
         bottomBar = {
