@@ -172,6 +172,7 @@ class DownloadService : Service() {
             ACTION_PAUSE, ACTION_RESUME -> {
                 val titleId = intent?.getStringExtra(EXTRA_TITLE) ?: return START_STICKY
                 if (intent?.action == ACTION_PAUSE) cancelToken.pause() else cancelToken.resume()
+                if (cancelToken.is_paused()) releaseLocks() else acquireLocks()
                 val paused = cancelToken.is_paused()
                 (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(
                     NOTIF_ID,
@@ -622,7 +623,7 @@ class DownloadService : Service() {
         return builder
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(if (cancelToken.is_paused()) android.R.drawable.ic_media_pause else android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setProgress(100, progress, total == 0)
             .build()
